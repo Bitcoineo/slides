@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Deep Dive into LLMs — 100-Question Quiz</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,400..900;1,600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --paper:  #e9e5d8;
+    --paper-2:#ded8c5;
+    --ink:    #16140f;
+    --acc:    #ff3a14;     /* vermillion */
+    --ok:     #128a4e;
+    --ok-2:   #1aa860;
+    --no:     #d92d20;
+    --line:   #16140f;
+    --ease:   cubic-bezier(.83,0,.17,1);
+    --sans:   "Archivo", system-ui, sans-serif;
+    --mono:   "Space Mono", ui-monospace, monospace;
+
+    --t-mono: clamp(.62rem,.3vw + .56rem,.78rem);
+    --t-body: clamp(.95rem,.5vw + .82rem,1.18rem);
+    --t-stem: clamp(1.5rem,2.4vw + .85rem,3.05rem);
+    --t-opt:  clamp(1rem,.55vw + .92rem,1.42rem);
+    --t-huge: clamp(4rem,min(20vw,30vh),16rem);
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; }
+  body {
+    background:var(--paper); color:var(--ink); font-family:var(--sans);
+    overflow:hidden; -webkit-font-smoothing:antialiased;
+  }
+  body::before {  /* faint engineering grid */
+    content:""; position:fixed; inset:0; z-index:0; pointer-events:none; opacity:.5;
+    background-image:
+      linear-gradient(var(--ink) 1px,transparent 1px),
+      linear-gradient(90deg,var(--ink) 1px,transparent 1px);
+    background-size:84px 84px; opacity:.04;
+  }
+
+  /* top progress */
+  .bar { position:fixed; top:0; left:0; right:0; height:9px; z-index:40;
+    background:var(--paper-2); border-bottom:2px solid var(--ink); }
+  .bar i { display:block; height:100%; width:0; background:var(--acc);
+    transition:width .45s var(--ease); }
+
+  .screen {
+    position:fixed; inset:0; z-index:10; overflow:hidden;
+    display:none; flex-direction:column;
+    padding:clamp(2rem,4.4vw,3rem) clamp(2rem,6vw,6rem) clamp(2.9rem,5vw,3.6rem);
+  }
+  .screen.on { display:flex; animation:cut .16s var(--ease); }
+  @keyframes cut { from { opacity:0; transform:translateX(26px); clip-path:inset(0 100% 0 0); }
+                   to   { opacity:1; transform:none; clip-path:inset(0 0 0 0); } }
+
+  /* colossal bleed numeral */
+  .ghost {
+    position:absolute; right:-.06em; bottom:-.16em; z-index:0; pointer-events:none;
+    font-weight:900; font-stretch:125%; font-size:var(--t-huge); line-height:.7;
+    color:transparent; -webkit-text-stroke:2px var(--ink); opacity:.07; user-select:none;
+  }
+
+  /* header row */
+  .head { display:flex; align-items:center; gap:1rem; position:relative; z-index:2;
+    font-family:var(--mono); font-size:var(--t-mono); letter-spacing:.06em; }
+  .tag { background:var(--acc); color:#fff; font-weight:700; padding:.32rem .7rem;
+    text-transform:uppercase; letter-spacing:.14em; }
+  .head .sp { margin-left:auto; display:flex; gap:1.1rem; align-items:center; }
+  .head b { color:var(--ink); }
+  .scoreboard b.ok { color:var(--ok); } .scoreboard b.no { color:var(--no); }
+
+  /* question */
+  .stage { flex:1; display:flex; flex-direction:column; justify-content:flex-start;
+    position:relative; z-index:2; gap:clamp(.9rem,2vw,1.7rem);
+    padding:clamp(1rem,3vw,2rem) 0; min-height:0; overflow:auto;
+    scrollbar-width:none; }
+  .stage::-webkit-scrollbar { display:none; }
+  .stem { font-weight:800; font-stretch:110%; font-size:var(--t-stem);
+    line-height:1.04; letter-spacing:-.018em; max-width:30ch; }
+  .stem .q { color:var(--acc); }
+
+  .choices { display:flex; flex-direction:column; flex:1 1 auto;
+    gap:clamp(.5rem,1.1vh,.8rem); min-height:0; }
+  .opt {
+    flex:1 1 0; min-height:2.7rem;
+    display:flex; gap:1rem; align-items:center; text-align:left; cursor:pointer;
+    font-family:var(--sans); font-weight:600; font-size:var(--t-opt); color:var(--ink);
+    background:var(--paper); border:2px solid var(--ink);
+    padding:clamp(.65rem,1.2vh,1.25rem) clamp(1rem,1.4vw,1.5rem);
+    transition:background .12s, color .12s, transform .08s; line-height:1.22;
+  }
+  .opt .L { font-family:var(--mono); font-weight:700; font-size:1.05rem;
+    background:var(--ink); color:var(--paper);
+    width:clamp(2rem,3.4vh,2.7rem); height:clamp(2rem,3.4vh,2.7rem);
+    display:grid; place-items:center; flex:none; }
+  .opt:not(.locked):hover { background:var(--ink); color:var(--paper); }
+  .opt:not(.locked):hover .L { background:var(--paper); color:var(--ink); }
+  .opt:not(.locked):active { transform:translate(2px,2px); }
+  .choices.done .opt { cursor:default; }
+  .opt.correct { background:var(--ok); color:#fff; border-color:var(--ink); }
+  .opt.correct .L { background:#fff; color:var(--ok); }
+  .opt.wrong   { background:var(--no); color:#fff; }
+  .opt.wrong .L{ background:#fff; color:var(--no); }
+  .opt.dim     { opacity:.42; }
+  .opt .v { margin-left:auto; font-family:var(--mono); font-weight:700; font-size:.9em; opacity:0; }
+  .opt.correct .v, .opt.wrong .v { opacity:1; }
+
+  /* why panel */
+  .why { border:2px solid var(--ink); border-left:8px solid var(--acc);
+    background:var(--paper-2); padding:.75rem .95rem; max-height:0; overflow:hidden;
+    opacity:0; transition:max-height .3s var(--ease), opacity .2s, padding .3s var(--ease); }
+  .why.show { max-height:30vh; opacity:1; }
+  .why .lab { font-family:var(--mono); font-weight:700; font-size:var(--t-mono);
+    letter-spacing:.16em; text-transform:uppercase; color:var(--acc); }
+  .why p { font-weight:500; font-size:var(--t-body); line-height:1.4; margin-top:.25rem;
+    max-width:64ch; }
+
+  /* nav row */
+  .nav { display:flex; align-items:center; gap:.7rem; position:relative; z-index:2;
+    padding:clamp(.9rem,2vw,1.4rem) 0 0; }
+  .btn { font-family:var(--mono); font-weight:700; font-size:var(--t-mono);
+    text-transform:uppercase; letter-spacing:.12em; padding:.7rem 1.2rem;
+    border:2px solid var(--ink); background:var(--paper); color:var(--ink);
+    cursor:pointer; transition:transform .08s, box-shadow .08s, background .15s; }
+  .btn:hover { background:var(--ink); color:var(--paper); }
+  .btn.solid { background:var(--ink); color:var(--paper); box-shadow:5px 5px 0 var(--acc); }
+  .btn.solid:hover { box-shadow:2px 2px 0 var(--acc); transform:translate(3px,3px); }
+  .btn.big { font-size:clamp(.8rem,1.4vw,1.05rem); padding:1rem 2rem; }
+  .btn:disabled { opacity:.32; cursor:not-allowed; box-shadow:none; }
+  .nav .hint { margin-left:auto; font-family:var(--mono); font-size:var(--t-mono);
+    color:var(--ink); opacity:.55; }
+  .nav .hint kbd { border:1.5px solid var(--ink); padding:0 .3rem; }
+
+  /* ticker */
+  .ticker { position:fixed; left:0; right:0; bottom:0; z-index:40; height:30px;
+    background:var(--acc); color:#fff; border-top:2px solid var(--ink);
+    overflow:hidden; display:flex; align-items:center; }
+  .ticker .run { display:flex; gap:2.6rem; white-space:nowrap;
+    font-family:var(--mono); font-weight:700; font-size:.72rem; letter-spacing:.16em;
+    text-transform:uppercase; animation:marq 26s linear infinite; }
+  .ticker .run span::after { content:"◆"; margin-left:2.6rem; opacity:.7; }
+  @keyframes marq { from{transform:translateX(0)} to{transform:translateX(-50%)} }
+
+  /* intro + results shared big type */
+  .kicker { font-family:var(--mono); font-weight:700; font-size:var(--t-mono);
+    letter-spacing:.28em; text-transform:uppercase; color:var(--acc);
+    border-top:3px solid var(--ink); padding-top:.7rem; display:inline-block; }
+  h1 { font-weight:900; font-stretch:120%; font-size:clamp(2.4rem,8vw,6rem);
+    line-height:.92; letter-spacing:-.02em; text-transform:uppercase; margin:.3em 0 .25em; }
+  h1 .hl { background:var(--acc); color:#fff; padding:0 .12em;
+    box-decoration-break:clone; -webkit-box-decoration-break:clone; }
+  .sub { font-weight:500; font-size:var(--t-body); max-width:54ch; line-height:1.45;
+    color:var(--ink); }
+  .sub b { font-weight:800; }
+  .how { display:flex; flex-wrap:wrap; gap:.6rem; margin:1.4rem 0 1.8rem; }
+  .how div { font-family:var(--mono); font-size:var(--t-mono); font-weight:700;
+    border:2px solid var(--ink); padding:.5rem .8rem; background:var(--paper);
+    text-transform:uppercase; letter-spacing:.08em; }
+  .how div b { color:var(--acc); }
+  .row { display:flex; gap:.7rem; flex-wrap:wrap; align-items:center; }
+
+  /* results */
+  .res { flex:1; display:grid; grid-template-columns:1.1fr 1fr;
+    gap:clamp(1.5rem,4vw,3.5rem); align-items:center; position:relative; z-index:2;
+    padding:1rem 0 1rem; min-height:0; }
+  @media (max-width:900px){ .res{ grid-template-columns:1fr; gap:1.2rem; overflow:auto; } }
+  .pct { font-weight:900; font-stretch:125%; font-size:clamp(5rem,18vw,15rem);
+    line-height:.8; letter-spacing:-.03em; }
+  .pct small { display:block; font-family:var(--mono); font-size:.12em; font-weight:700;
+    letter-spacing:.2em; text-transform:uppercase; color:var(--acc); margin-top:.6rem; }
+  .grade { font-weight:800; font-size:clamp(1.2rem,3vw,2rem); text-transform:uppercase;
+    margin:.4rem 0 1rem; }
+  .secbars { display:grid; gap:.42rem; max-height:42vh; overflow:auto; padding-right:.3rem; }
+  .secbars .s { display:grid; grid-template-columns:11rem 1fr 3rem; gap:.7rem;
+    align-items:center; font-family:var(--mono); font-size:.72rem; }
+  .secbars .t { background:var(--paper-2); border:2px solid var(--ink); height:14px; }
+  .secbars .t i { display:block; height:100%; background:var(--ink); }
+  .secbars .v { text-align:right; font-weight:700; }
+  .miss { margin-top:1rem; max-height:30vh; overflow:auto; border:2px solid var(--ink);
+    background:var(--paper-2); }
+  .miss h4 { font-family:var(--mono); font-size:var(--t-mono); letter-spacing:.16em;
+    text-transform:uppercase; background:var(--ink); color:var(--paper);
+    padding:.4rem .7rem; position:sticky; top:0; }
+  .miss button { display:flex; gap:.7rem; width:100%; text-align:left; cursor:pointer;
+    background:none; border:0; border-bottom:1px solid rgba(22,20,15,.18);
+    padding:.5rem .7rem; font-family:var(--sans); font-size:.85rem; color:var(--ink); }
+  .miss button:hover { background:var(--paper); }
+  .miss button .n { font-family:var(--mono); font-weight:700; color:var(--acc); flex:none; }
+
+  @media (max-width:760px){
+    .res{ grid-template-columns:1fr; } .secbars .s{ grid-template-columns:7rem 1fr 2.6rem; }
+    .nav .hint{ display:none; }
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{ animation:none !important; transition:none !important; }
+  }
+</style>
+</head>
+<body>
+  <div class="bar"><i id="bar"></i></div>
+
+  <!-- INTRO -->
+  <section class="screen" id="scr-intro">
+    <div class="stage">
+      <span class="kicker">Active Recall · Karpathy LLM Deep Dive</span>
+      <h1>100 Questions.<br>Zero <span class="hl">Bluffing</span>.</h1>
+      <p class="sub">Test yourself on how ChatGPT-style LLMs are actually built — pre-training, tokenization, SFT, hallucinations, reasoning, RL &amp; RLHF. <b>Answer first, learn instantly.</b> Every pick reveals the why.</p>
+      <div class="how">
+        <div><b>1.</b> Pick A–D (keys work)</div>
+        <div><b>2.</b> Instant ✓ / ✗ + the why</div>
+        <div><b>3.</b> Miss it? It comes back</div>
+      </div>
+      <div class="row" id="introBtns"></div>
+    </div>
+  </section>
+
+  <!-- QUIZ -->
+  <section class="screen" id="scr-quiz">
+    <div class="ghost" id="ghost">01</div>
+    <div class="head">
+      <span class="tag" id="qsec">SECTION</span>
+      <span class="sp scoreboard">
+        <span>Q <b id="qnum">01</b> / <span id="qtot">100</span></span>
+        <span>✓ <b class="ok" id="sOk">0</b> &nbsp; ✗ <b class="no" id="sNo">0</b></span>
+        <span id="qmode"></span>
+      </span>
+    </div>
+    <div class="stage">
+      <div class="stem"><span class="q" id="qix">Q1.</span> <span id="qstem">…</span></div>
+      <div class="choices" id="choices"></div>
+      <div class="why" id="why"><span class="lab">Why —</span><p id="whyText"></p></div>
+    </div>
+    <div class="nav">
+      <button class="btn" id="bPrev">◂ Prev</button>
+      <button class="btn solid" id="bNext">Next ▸</button>
+      <button class="btn" id="bEnd" style="display:none">See results ▸</button>
+      <span class="hint"><kbd>A</kbd><kbd>B</kbd><kbd>C</kbd><kbd>D</kbd> answer · <kbd>←</kbd><kbd>→</kbd> move</span>
+    </div>
+  </section>
+
+  <!-- RESULTS -->
+  <section class="screen" id="scr-res">
+    <div class="ghost">★</div>
+    <div class="res">
+      <div>
+        <span class="kicker">Scorecard</span>
+        <div class="pct"><span id="rPct">0%</span><small><span id="rRaw">0 / 100</span> correct</small></div>
+        <div class="grade" id="rGrade">—</div>
+        <div class="row" id="resBtns"></div>
+      </div>
+      <div>
+        <div class="secbars" id="secbars"></div>
+        <div class="miss" id="missWrap" style="display:none">
+          <h4 id="missHead">Missed</h4>
+          <div id="missList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ticker -->
+  <div class="ticker"><div class="run" id="run"></div></div>
+
+<script>
+  const QUIZ = /*__QUIZ_DATA__*/[{"n":1,"sec":"Pre-training & Data","q":"What is the first stage in building an LLM like ChatGPT?","A":"Pre-training (download and process the internet)","B":"Tokenization design","C":"Reinforcement learning","D":"Supervised fine-tuning","correct":"A","why":"Pre-training comes first; it involves downloading and processing internet text to build a base model."},{"n":2,"sec":"Pre-training & Data","q":"Approximately how much disk space does the FineWeb dataset occupy?","A":"4.4 PB","B":"4.4 TB","C":"44 TB","D":"440 TB","correct":"C","why":"FineWeb is about 44 terabytes — surprisingly small because text is heavily filtered."},{"n":3,"sec":"Pre-training & Data","q":"What organization provides most of the raw data that feeds into datasets like FineWeb?","A":"Common Crawl","B":"Internet Archive","C":"Google Index","D":"Wikipedia Foundation","correct":"A","why":"Common Crawl has been scraping the web since 2007 and is the typical starting point."},{"n":4,"sec":"Pre-training & Data","q":"Roughly how many web pages had Common Crawl indexed as of 2024?","A":"27 billion","B":"270 billion","C":"2.7 billion","D":"270 million","correct":"C","why":"Around 2.7 billion web pages were indexed by 2024."},{"n":5,"sec":"Pre-training & Data","q":"What is the purpose of URL filtering in the pre-training pipeline?","A":"Remove duplicate URLs","B":"Improve SEO","C":"Exclude malware, spam, adult, and other undesirable domains","D":"Speed up crawling","correct":"C","why":"URL filtering uses blocklists to remove malware, spam, marketing, racist, adult, and similar sites."},{"n":6,"sec":"Pre-training & Data","q":"Why is text extraction needed from raw HTML?","A":"We want only the readable text, not markup, CSS, or navigation","B":"HTML is encrypted","C":"It compresses better","D":"HTML is too short","correct":"A","why":"Raw HTML contains markup and code; only the meaningful text content is wanted."},{"n":7,"sec":"Pre-training & Data","q":"FineWeb's English-filter keeps pages above what threshold?","A":"85% English","B":"50% English","C":"35% English","D":"65% English","correct":"D","why":"FineWeb keeps pages with more than 65% English content."},{"n":8,"sec":"Pre-training & Data","q":"What does PII removal target?","A":"Public internet indexes","B":"Paid premium content","C":"Politically incorrect ideas","D":"Personally identifiable information like addresses and SSNs","correct":"D","why":"PII = personally identifiable information (addresses, Social Security numbers, etc.)."},{"n":9,"sec":"Pre-training & Data","q":"What does a base model fundamentally simulate?","A":"A reasoning agent","B":"A search engine","C":"Internet documents at the token level","D":"A human assistant","correct":"C","why":"The base model is an internet-document token simulator, not yet an assistant."},{"n":10,"sec":"Pre-training & Data","q":"Roughly how many tokens are in the FineWeb dataset?","A":"100 billion","B":"15 trillion","C":"1.5 billion","D":"150 trillion","correct":"B","why":"FineWeb contains roughly 15 trillion tokens."},{"n":11,"sec":"Pre-training & Data","q":"Why might a model trained on FineWeb be weaker in Spanish?","A":"Spanish lacks grammar","B":"Spanish web pages don't exist","C":"Tokenizers can't handle Spanish","D":"FineWeb filters aggressively for English content","correct":"D","why":"FineWeb's language filter keeps mostly English, so the resulting model under-represents other languages."},{"n":12,"sec":"Pre-training & Data","q":"Which is NOT typically a stage in the FineWeb pipeline?","A":"URL filtering","B":"Language filtering","C":"Sentiment amplification","D":"Deduplication","correct":"C","why":"Sentiment amplification is not part of the pipeline; the others are."},{"n":13,"sec":"Pre-training & Data","q":"What is the role of deduplication?","A":"Improve tokenizer efficiency","B":"Cut storage cost only","C":"Force diversity in languages","D":"Remove repeated content so the model doesn't over-memorize duplicates","correct":"D","why":"Deduplication prevents the model from over-weighting repeated documents."},{"n":14,"sec":"Pre-training & Data","q":"Why is filtering described as 'aggressive' even though the internet is huge?","A":"Crawlers are slow","B":"To get to a smaller file size for fun","C":"Quality and diversity matter more than raw quantity","D":"Storage is too expensive","correct":"C","why":"Quality, diversity, and signal-to-noise drive aggressive filtering despite the internet's size."},{"n":15,"sec":"Pre-training & Data","q":"After all filtering, what is the practical output of stage one?","A":"A vector database","B":"A trained chatbot","C":"A search index","D":"A massive, filtered text corpus ready for tokenization","correct":"D","why":"Stage one produces the cleaned text corpus that will be tokenized and trained on."},{"n":16,"sec":"Tokenization","q":"Why don't neural networks operate on individual bits directly?","A":"Bits aren't differentiable","B":"Sequences become extremely long for very few symbols","C":"Bits are illegal","D":"Bits can't represent text","correct":"B","why":"Only two symbols (0/1) yields very long sequences; we trade vocabulary size for shorter sequences."},{"n":17,"sec":"Tokenization","q":"Grouping 8 bits into a byte yields how many possible symbols?","A":"1024","B":"512","C":"256","D":"128","correct":"C","why":"8 bits → 2^8 = 256 possible byte values."},{"n":18,"sec":"Tokenization","q":"What algorithm is used to further shrink token sequence length?","A":"Byte Pair Encoding (BPE)","B":"Huffman coding","C":"Run-length encoding","D":"LZ77","correct":"A","why":"BPE merges common consecutive pairs into new symbols, reducing sequence length."},{"n":19,"sec":"Tokenization","q":"Approximately how many tokens are in GPT-4's vocabulary?","A":"~50,000","B":"~10,000","C":"~100,277","D":"~1,000,000","correct":"C","why":"GPT-4 uses 100,277 possible tokens."},{"n":20,"sec":"Tokenization","q":"Are tokens best thought of as numbers or as unique IDs/symbols?","A":"As ASCII characters","B":"As unique IDs/symbols","C":"As Unicode code points","D":"As numbers with arithmetic meaning","correct":"B","why":"Token IDs carry no numeric meaning; they are unique symbols (imagine emojis)."},{"n":21,"sec":"Tokenization","q":"What does the BPE algorithm do at each merge step?","A":"Deletes the rarest pair","B":"Splits a token into two","C":"Renames the vocabulary","D":"Mints a new symbol for the most common consecutive pair","correct":"D","why":"BPE finds the most frequent adjacent pair and replaces all instances with a new symbol."},{"n":22,"sec":"Tokenization","q":"Is tokenization case-sensitive in GPT-4's tokenizer?","A":"Yes — 'Hello' and 'hello' tokenize differently","B":"Only for proper nouns","C":"Only in code","D":"No, everything is lowercased","correct":"A","why":"Different casing produces different tokens."},{"n":23,"sec":"Tokenization","q":"Why is leading whitespace often part of a token?","A":"For grammar parsing","B":"To save bytes","C":"To mark sentence boundaries","D":"Because BPE merges space + word into common tokens","correct":"D","why":"Frequent patterns like ' world' (with leading space) get merged into single tokens."},{"n":24,"sec":"Tokenization","q":"A finer tokenizer (more characters per token) primarily trades what?","A":"Latency for throughput","B":"Shorter sequences for a larger vocabulary","C":"Accuracy for cost","D":"Memory for speed","correct":"B","why":"Bigger vocab → shorter sequences but more parameters in the embedding/output layers."},{"n":25,"sec":"Tokenization","q":"Why do spelling tasks often fail in LLMs?","A":"Models can't read English","B":"Models see tokens, not individual characters","C":"Tokenizers strip letters","D":"Spelling is intentionally suppressed","correct":"B","why":"Models perceive multi-character tokens, not individual letters, so character-level tasks are hard."},{"n":26,"sec":"Neural-Net Training","q":"During training, what is the neural network learning to predict?","A":"The next token in a sequence given context","B":"The most central token","C":"The previous token","D":"The token frequency","correct":"A","why":"Training is next-token prediction over windows sampled from the corpus."},{"n":27,"sec":"Neural-Net Training","q":"What does the output of a language model neural network look like?","A":"A binary yes/no","B":"A probability distribution over all vocabulary tokens","C":"A regression value","D":"A single token ID","correct":"B","why":"The model outputs one probability per possible next token (e.g., 100,277 numbers)."},{"n":28,"sec":"Neural-Net Training","q":"How are model parameters initialized?","A":"Computed analytically","B":"Set to zero","C":"Set randomly","D":"Copied from prior models","correct":"C","why":"Parameters start as random; training adjusts them."},{"n":29,"sec":"Neural-Net Training","q":"What is a typical maximum context window for GPT-2?","A":"1,024 tokens","B":"8,000 tokens","C":"100,000 tokens","D":"256 tokens","correct":"A","why":"GPT-2 used a 1,024-token context window."},{"n":30,"sec":"Neural-Net Training","q":"How many parameters did GPT-2 (largest) have?","A":"1.5 billion","B":"15 million","C":"405 billion","D":"175 billion","correct":"A","why":"GPT-2 was 1.5–1.6 billion parameters."},{"n":31,"sec":"Neural-Net Training","q":"How many tokens was GPT-2 trained on, roughly?","A":"1 trillion","B":"100 billion","C":"15 trillion","D":"1 billion","correct":"B","why":"GPT-2 saw about 100 billion tokens — small by modern standards."},{"n":32,"sec":"Neural-Net Training","q":"Karpathy estimates GPT-2 reproduction today can cost approximately:","A":"$40,000","B":"$10","C":"$1 million","D":"$600 (or even ~$100)","correct":"D","why":"Modern hardware/software brings GPT-2 reproduction down to roughly $600, possibly ~$100."},{"n":33,"sec":"Neural-Net Training","q":"What architecture do modern LLMs predominantly use?","A":"RNN","B":"Transformer","C":"LSTM","D":"CNN","correct":"B","why":"The Transformer is the dominant architecture for modern LLMs."},{"n":34,"sec":"Neural-Net Training","q":"What single number do researchers watch most closely during training?","A":"GPU temperature","B":"Loss","C":"Token count","D":"Accuracy","correct":"B","why":"Loss summarizes prediction quality; lower is better."},{"n":35,"sec":"Neural-Net Training","q":"Why are GPUs preferred for training LLMs?","A":"They have more storage","B":"They are cheaper than CPUs","C":"They excel at massively parallel matrix multiplications","D":"They run cooler","correct":"C","why":"Training is dominated by parallel matrix ops, which GPUs accelerate."},{"n":36,"sec":"Neural-Net Training","q":"An '8x H100 node' refers to:","A":"8 servers each with one H100","B":"Eight separate data centers","C":"A single computer containing 8 H100 GPUs","D":"An 8-bit precision config","correct":"C","why":"It's one machine with 8 H100 GPUs inside."},{"n":37,"sec":"Neural-Net Training","q":"How long does pre-training of a large modern model typically take?","A":"A few days","B":"About a year on a single GPU","C":"A few hours","D":"Roughly three months on thousands of computers","correct":"D","why":"Pre-training is the long, expensive stage — roughly three months on massive clusters."},{"n":38,"sec":"Neural-Net Training","q":"Are biological neurons a good analogy for the neurons inside a Transformer?","A":"Only in convolutional models","B":"No, completely unrelated","C":"Yes, identical","D":"Loosely — synthetic neurons are stateless and far simpler","correct":"D","why":"Synthetic neurons are stateless and far simpler than biological ones; the analogy is loose."},{"n":39,"sec":"Neural-Net Training","q":"What does the 'attention' block of a Transformer broadly do?","A":"Runs the tokenizer","B":"Allows tokens to interact and mix information across the context","C":"Compresses files","D":"Adds randomness","correct":"B","why":"Attention lets tokens attend to each other, mixing context information."},{"n":40,"sec":"Neural-Net Training","q":"What is the role of the MLP (feed-forward) block?","A":"Generates random noise","B":"Output formatting","C":"Tokenization","D":"Per-token nonlinear transformation of the representation","correct":"D","why":"The MLP applies a per-token nonlinear transformation in each Transformer block."},{"n":41,"sec":"Inference","q":"What is 'inference' in LLM terminology?","A":"Compressing weights","B":"Training the model on new data","C":"Logical deduction inside the model","D":"Generating output tokens from a trained model","correct":"D","why":"Inference is sampling/generating from a trained model — no further training."},{"n":42,"sec":"Inference","q":"How is the next token chosen during generation?","A":"Always pick the most likely token","B":"Sample from the probability distribution (a biased coin flip)","C":"Pick a random token uniformly","D":"Pick the rarest token","correct":"B","why":"Tokens are sampled from the model's probability distribution — making outputs stochastic."},{"n":43,"sec":"Inference","q":"Why might two runs of the same prompt produce different outputs?","A":"Caching errors","B":"Sampling is stochastic","C":"The model is broken","D":"The weights change each call","correct":"B","why":"Stochastic sampling makes outputs vary across runs."},{"n":44,"sec":"Inference","q":"When you use ChatGPT, what is happening computationally?","A":"Fine-tuning on your message","B":"Continued training","C":"Web search by default","D":"Inference only — weights are fixed","correct":"D","why":"Public ChatGPT use is pure inference; weights are not updated by your messages."},{"n":45,"sec":"Inference","q":"Are inference outputs typically verbatim copies of training data?","A":"Encrypted","B":"Random gibberish","C":"Usually 'remixes' that share statistical properties but aren't identical","D":"Yes, always","correct":"C","why":"Outputs are statistical remixes inspired by training data, not usually verbatim."},{"n":46,"sec":"Inference","q":"What does it mean that a base model is a 'lossy compression of the internet'?","A":"It zips files perfectly","B":"The download is corrupted","C":"It deletes the internet","D":"It encodes a vague, probabilistic recollection of training data","correct":"D","why":"Parameters encode an imperfect, probabilistic version of what was seen during training."},{"n":47,"sec":"Base Models","q":"Why is the base model NOT yet a usable assistant?","A":"It can't read English","B":"It's a token autocomplete, not trained to follow instructions","C":"It runs too slowly","D":"It has no API","correct":"B","why":"The base model continues sequences rather than responding to instructions."},{"n":48,"sec":"Base Models","q":"What is a 'few-shot prompt'?","A":"A prompt with images","B":"A prompt with no tokens","C":"A short prompt","D":"A prompt with multiple example pairs that prime in-context learning","correct":"D","why":"Few-shot prompting embeds examples so the model infers the pattern in-context."},{"n":49,"sec":"Base Models","q":"What is 'in-context learning'?","A":"Fine-tuning on a single example","B":"The model picks up patterns from examples in its current context window","C":"Learning from user feedback after the chat","D":"The model updates its weights mid-conversation","correct":"B","why":"In-context learning is pattern recognition within the prompt — no weight updates."},{"n":50,"sec":"Base Models","q":"Can you turn a base model into a usable assistant with prompting alone?","A":"Only with a GPU","B":"Yes — by structuring a few-shot dialogue prompt that looks like a conversation","C":"Never","D":"Only by retraining","correct":"B","why":"Karpathy demonstrates priming a base model into assistant-style behavior with a structured prompt."},{"n":51,"sec":"Base Models","q":"How many parameters does Llama 3.1's largest base model have?","A":"7B","B":"70B","C":"405B","D":"1T","correct":"C","why":"Llama 3.1 405B is the largest base model in the family."},{"n":52,"sec":"Base Models","q":"Llama 3 was trained on roughly how many tokens?","A":"15 trillion","B":"150 trillion","C":"100 billion","D":"1 trillion","correct":"A","why":"Llama 3 was trained on about 15 trillion tokens."},{"n":53,"sec":"Base Models","q":"To 'release a base model' you need at minimum:","A":"A web UI","B":"An API key","C":"A new tokenizer","D":"The forward-pass code AND the parameter weights","correct":"D","why":"A release requires the model code (forward pass) and the trained parameters."},{"n":54,"sec":"Base Models","q":"Which company released the Llama 3 base model?","A":"Google","B":"Meta","C":"Anthropic","D":"OpenAI","correct":"B","why":"Llama 3 is released by Meta."},{"n":55,"sec":"Base Models","q":"Why are base models comparatively rare as public releases?","A":"They're illegal","B":"They violate copyright","C":"They're too small to be useful","D":"Most companies release assistants (post-trained), not raw base models","correct":"D","why":"Releases typically wrap base models in instruction tuning; raw base models are less commonly shared."},{"n":56,"sec":"Supervised Fine-Tuning","q":"What is supervised fine-tuning (SFT)?","A":"Pre-training stage","B":"An inference trick","C":"A tokenizer upgrade","D":"Continued training on curated human-written conversations","correct":"D","why":"SFT trains the base model on curated conversations to make it an assistant."},{"n":57,"sec":"Supervised Fine-Tuning","q":"How long does SFT typically take compared to pre-training?","A":"Longer","B":"Identical","C":"Much shorter (e.g., hours vs. months)","D":"About the same","correct":"C","why":"SFT operates on a much smaller dataset and finishes in hours rather than months."},{"n":58,"sec":"Supervised Fine-Tuning","q":"Who creates SFT conversation data?","A":"Human labelers following labeling instructions (often with LLM assistance now)","B":"Government contractors","C":"Random internet users","D":"The model itself only","correct":"A","why":"Companies hire human labelers who follow detailed labeling guidelines; modern pipelines also use LLM assistance."},{"n":59,"sec":"Supervised Fine-Tuning","q":"The InstructGPT paper from OpenAI introduced which idea publicly?","A":"BPE tokenization","B":"Fine-tuning LLMs on human-written conversation data","C":"The Transformer","D":"Reinforcement learning","correct":"B","why":"InstructGPT publicized the conversation-tuning recipe for LLM assistants."},{"n":60,"sec":"Supervised Fine-Tuning","q":"On a high level, what are labelers instructed to be?","A":"Helpful, truthful, and harmless","B":"Verbose and academic","C":"Funny and short","D":"Anonymous and silent","correct":"A","why":"OpenAI's instructions emphasized helpful, truthful, and harmless responses."},{"n":61,"sec":"Supervised Fine-Tuning","q":"When you ask ChatGPT a question, what are you statistically interacting with?","A":"A live human","B":"A simulation of a human labeler who followed labeling instructions","C":"A magical AI consciousness","D":"A search engine","correct":"B","why":"Responses are a statistical simulation of an expert human labeler's ideal response."},{"n":62,"sec":"Supervised Fine-Tuning","q":"How are conversations encoded for training?","A":"As raw audio","B":"As 1D token sequences with special tokens marking turns (e.g., <|im_start|>)","C":"As images","D":"As JSON trees","correct":"B","why":"Conversations are encoded as 1D token sequences with special turn-delimiter tokens."},{"n":63,"sec":"Supervised Fine-Tuning","q":"What is the 'imaginary monologue' token sequence used for?","A":"Demarcating user/assistant/system turns within the token stream","B":"Encrypting messages","C":"Counting tokens","D":"Compressing the model","correct":"A","why":"Special tokens like <|im_start|> and <|im_end|> mark conversation turn boundaries."},{"n":64,"sec":"Supervised Fine-Tuning","q":"Are special turn-marker tokens (like <|im_start|>) used during pre-training?","A":"No — they are introduced fresh in post-training","B":"Only in tokenization","C":"Only in inference","D":"Yes, throughout","correct":"A","why":"These special tokens are minted during post-training; pre-training never sees them."},{"n":65,"sec":"Supervised Fine-Tuning","q":"Modern SFT datasets like UltraChat are mostly:","A":"Entirely human-written","B":"Auto-scraped from Reddit","C":"Largely synthetic with some human curation/editing","D":"Translated from Chinese","correct":"C","why":"UltraChat and similar SFT mixtures are largely synthetic with human involvement at the edges."},{"n":66,"sec":"Hallucinations & Tool Use","q":"What is an LLM hallucination?","A":"An out-of-memory error","B":"An image generation feature","C":"A model crash","D":"Confidently producing fabricated information","correct":"D","why":"Hallucinations are confidently-stated fabrications."},{"n":67,"sec":"Hallucinations & Tool Use","q":"Why do hallucinations occur during SFT-style training?","A":"Training data confidently answers similar questions, so the model imitates that style even when ignorant","B":"Models hate users","C":"Tokenizer bugs","D":"GPUs overheat","correct":"A","why":"Models imitate the confident answering style they see in training data even when they lack knowledge."},{"n":68,"sec":"Hallucinations & Tool Use","q":"What is Meta's described mitigation for hallucinations in Llama 3?","A":"Probe what the model doesn't know and add 'I don't know' examples to the dataset","B":"Delete all training data","C":"Disable the Transformer","D":"Lower temperature to zero","correct":"A","why":"Meta interrogates the model to find its knowledge boundary, then adds refusal examples for unknowns."},{"n":69,"sec":"Hallucinations & Tool Use","q":"What is the second major mitigation for hallucinations?","A":"Random sampling","B":"Tool use such as web search to refresh working memory","C":"More parameters","D":"Higher temperature","correct":"B","why":"Letting the model emit search tokens and pull retrieved text into context dramatically helps factuality."},{"n":70,"sec":"Hallucinations & Tool Use","q":"Knowledge in model parameters is best thought of as:","A":"Exact lookup","B":"Vague recollection (lossy)","C":"Real-time data feed","D":"Encrypted database","correct":"B","why":"Parameters store a vague, probabilistic recollection rather than precise facts."},{"n":71,"sec":"Hallucinations & Tool Use","q":"Knowledge in the context window is best thought of as:","A":"Hard disk storage","B":"Working memory — directly accessible","C":"Vague recollection","D":"Permanent learning","correct":"B","why":"Tokens in context act like working memory and are directly available to the model."},{"n":72,"sec":"Hallucinations & Tool Use","q":"When tool use (web search) is invoked, what enters the context window?","A":"A summary by another AI","B":"A new training run","C":"Retrieved text from the search results","D":"A new model","correct":"C","why":"Retrieved page text is inserted into the context window for the model to reason over."},{"n":73,"sec":"Hallucinations & Tool Use","q":"Why does giving an LLM the chapter text in the prompt help summarization vs. relying on memory?","A":"It uses fewer tokens","B":"It's faster","C":"It avoids tokenization","D":"Direct access via working memory beats vague parameter recall","correct":"D","why":"Text in context is directly accessible; relying on parameter recall is less reliable."},{"n":74,"sec":"Hallucinations & Tool Use","q":"If an old model says 'I was built by OpenAI' when it wasn't, this is likely:","A":"A hallucinated self-identity because ChatGPT dominates training data","B":"Proof of stolen weights","C":"A system message","D":"A factual statement","correct":"A","why":"Without explicit self-identity tuning, models often hallucinate that they are ChatGPT due to data prevalence."},{"n":75,"sec":"Hallucinations & Tool Use","q":"How can developers fix a model's self-identity?","A":"Add more parameters","B":"Hardcode identity Q&A in SFT data and/or include a system message","C":"Edit the tokenizer","D":"Retrain from scratch","correct":"B","why":"Identity is set via dedicated SFT examples and/or persistent system messages."},{"n":76,"sec":"Per-Token Reasoning","q":"Why is 'The answer is 3' (jumping straight to the answer) a BAD training example?","A":"It uses the wrong language","B":"It is too long","C":"It forces all computation into one token, which has a fixed compute budget","D":"The answer is wrong","correct":"C","why":"Each token has finite compute; cramming reasoning into one token teaches the model to guess."},{"n":77,"sec":"Per-Token Reasoning","q":"Why is showing intermediate steps a GOOD training example?","A":"It distributes computation across many tokens, keeping each step easy","B":"It uses more GPUs","C":"It hides errors","D":"It looks fancier","correct":"A","why":"Spreading reasoning across tokens keeps per-token work manageable and reliable."},{"n":78,"sec":"Per-Token Reasoning","q":"Per-token compute in a Transformer is roughly:","A":"Fixed by the number of layers","B":"Unbounded","C":"Linear in vocab size","D":"Random","correct":"A","why":"The forward pass has a fixed depth, so per-token compute is roughly fixed."},{"n":79,"sec":"Per-Token Reasoning","q":"What is a good default mitigation when asking an LLM to do arithmetic?","A":"Use a smaller model","B":"Add more emojis","C":"Ask louder","D":"Tell it to use code (Python interpreter)","correct":"D","why":"Code execution is more reliable than the model's mental arithmetic."},{"n":80,"sec":"Per-Token Reasoning","q":"Why are LLMs bad at counting (e.g., dots, letters)?","A":"Counting is illegal","B":"Counting requires per-element work; tokens lump elements together and per-token compute is finite","C":"Models hate numbers","D":"Lazy designers","correct":"B","why":"Counting fails because tokens bundle characters and per-token compute is limited."},{"n":81,"sec":"Per-Token Reasoning","q":"Why did models fail on 'how many r's in strawberry'?","A":"Tokenizers banned 'r'","B":"Strawberries don't exist","C":"Models see tokens not characters AND are bad at counting","D":"The word is misspelled","correct":"C","why":"The combination of token-based perception and weak counting causes the failure."},{"n":82,"sec":"Per-Token Reasoning","q":"Why does '9.11 > 9.9' confuse many models?","A":"The numbers are imaginary","B":"Decimals are deprecated","C":"Math is hard","D":"Bible-verse-related activations may distract; the question is harder than it looks for token-based models","correct":"D","why":"Researchers found Bible-verse-like neuron activations on this comparison — a known jagged behavior."},{"n":83,"sec":"Per-Token Reasoning","q":"Karpathy calls the uneven capability profile of LLMs:","A":"The Swiss cheese model — strong overall with random holes","B":"Random walk","C":"Perfect intelligence","D":"The cliff model","correct":"A","why":"LLMs perform brilliantly in many areas but fail on isolated 'holes'."},{"n":84,"sec":"Per-Token Reasoning","q":"What's a good rule for trusting LLM outputs?","A":"Trust only on Mondays","B":"Never use them","C":"Use them as tools — inspect, verify, take responsibility","D":"Trust completely","correct":"C","why":"Use LLMs as tools; verify their work and own the final product."},{"n":85,"sec":"Per-Token Reasoning","q":"Asking a model to answer 'in a single token' for a difficult problem will likely:","A":"Yield perfect accuracy","B":"Improve grammar","C":"Speed up training","D":"Cause failures because per-token compute is insufficient","correct":"D","why":"Hard problems compressed into one token typically fail."},{"n":86,"sec":"Reinforcement Learning","q":"RL in the LLM context is analogous to which part of schooling?","A":"Doing practice problems","B":"Studying worked examples","C":"Reading exposition","D":"Sleeping","correct":"A","why":"RL = practice problems: try solutions, check answers, reinforce what works."},{"n":87,"sec":"Reinforcement Learning","q":"Why are SFT solutions a suboptimal source of reasoning training data?","A":"They are too short","B":"They cost too much","C":"They're encrypted","D":"Human solutions don't match the LLM's cognition; the model needs to discover its own token-paths","correct":"D","why":"What's easy for humans differs from what's easy for LLMs; the model must find its own working solutions."},{"n":88,"sec":"Reinforcement Learning","q":"In RL, how is a 'good' solution identified for verifiable problems?","A":"User upvotes","B":"Token count","C":"Checking the final answer against the known correct answer","D":"Vibes","correct":"C","why":"Verifiable domains let you automatically compare model output to a known answer."},{"n":89,"sec":"Reinforcement Learning","q":"Why did the DeepSeek R1 paper attract so much attention?","A":"It invented transformers","B":"It was the largest model ever","C":"First open public discussion with details of RL on LLMs for reasoning","D":"It used no compute","correct":"C","why":"R1 publicly shared RL-for-reasoning details that other labs had kept internal."},{"n":90,"sec":"Reinforcement Learning","q":"What emergent behavior appears during DeepSeek R1's RL?","A":"Long chains of thought with reevaluation, backtracking, and multiple approaches","B":"Loss of grammar","C":"Shorter answers","D":"Refusal to answer","correct":"A","why":"The model emergently develops cognitive strategies — reconsidering, backtracking, reframing."},{"n":91,"sec":"Reinforcement Learning","q":"Are 'thinking model' chains of thought hand-coded by humans?","A":"No — they emerge from RL optimization","B":"Yes, all of them","C":"Only in Chinese models","D":"Only the first one","correct":"A","why":"Chains of thought emerge naturally from the RL process; humans don't write them."},{"n":92,"sec":"Reinforcement Learning","q":"Which OpenAI models are described as RL-trained 'thinking' models?","A":"GPT-3.5 and GPT-4o","B":"Davinci and Babbage","C":"Whisper","D":"o1, o3-mini, o3-mini-high","correct":"D","why":"The o-series models (o1, o3-mini, etc.) are RL-trained reasoning models per public statements."},{"n":93,"sec":"Reinforcement Learning","q":"AlphaGo's famous move 37 illustrates what about RL?","A":"RL always loses","B":"RL just copies humans","C":"RL needs supervised data","D":"RL can discover strategies humans wouldn't think of","correct":"D","why":"Move 37 was a ~1-in-10,000 human-probability move that proved brilliant — an emergent RL discovery."},{"n":94,"sec":"Reinforcement Learning","q":"AlphaGo demonstrated that supervised imitation of humans:","A":"Plateaus near top-human level; RL can surpass it","B":"Requires no data","C":"Always beats RL","D":"Has no upper bound","correct":"A","why":"Pure imitation can't exceed human-expert play; RL can."},{"n":95,"sec":"Reinforcement Learning","q":"Why might RL-trained models develop unfamiliar reasoning patterns over time?","A":"They get tired","B":"Random bugs","C":"Tokenizer changes","D":"RL is unconstrained by human distributions and optimizes for what works for the model","correct":"D","why":"RL can drift from human-style reasoning if other patterns score better."},{"n":96,"sec":"RLHF","q":"What is RLHF?","A":"Reinforcement Learning from Human Feedback — using a learned reward model that simulates human preferences","B":"Reinforcement Logic Hash Function","C":"Reinforcement Learning High Frequency","D":"Reinforcement Learning from Hardware Failure","correct":"A","why":"RLHF trains a reward model on human preference rankings, then RLs against the reward model."},{"n":97,"sec":"RLHF","q":"In RLHF, what do human labelers actually do?","A":"Tune hyperparameters","B":"Write ideal answers from scratch every time","C":"Train the model directly","D":"Rank/order a small set of model responses by quality","correct":"D","why":"Labelers rank outputs (easier than authoring), which trains the reward model."},{"n":98,"sec":"RLHF","q":"Why is RLHF described as 'not real RL' by Karpathy?","A":"The reward model is a learned, gameable proxy — you can't optimize against it indefinitely","B":"It uses only one example","C":"It runs on CPUs","D":"It uses no GPUs","correct":"A","why":"Long RL against a learned reward model exposes adversarial examples; you must stop early."},{"n":99,"sec":"RLHF","q":"What's the 'discriminator-generator gap' that makes RLHF effective?","A":"Judging is often easier than generating, so humans can supervise more accurately by ranking","B":"Generators are always better than discriminators","C":"Both are equally hard","D":"Discriminators don't exist","correct":"A","why":"Ranking outputs is cognitively cheaper than writing ideal outputs from scratch."},{"n":100,"sec":"RLHF","q":"Which combination of stages produces a modern chat LLM?","A":"Pre-training only","B":"RLHF only","C":"Pre-training → SFT → (RL or RLHF)","D":"Tokenization → inference","correct":"C","why":"Modern pipelines layer pre-training, SFT, and an RL/RLHF stage."}];
+  const KEY = 'llmquiz.v1';
+  const N = QUIZ.length;
+  const $ = s => document.querySelector(s);
+  const screens = { intro:$('#scr-intro'), quiz:$('#scr-quiz'), res:$('#scr-res') };
+
+  const fresh = () => ({ phase:'intro', seq:[...Array(N).keys()], pos:0, mode:'all',
+                         answers:Array(N).fill(null) }); // answers[i]=null|{pick,ok}
+  let st = load() || fresh();
+
+  function save(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){} }
+  function load(){ try{ const r=JSON.parse(localStorage.getItem(KEY));
+    if(r && Array.isArray(r.answers) && r.answers.length===N) return r; }catch(e){} return null; }
+
+  const qIdx = () => st.seq[st.pos];
+  const answeredCount = () => st.answers.filter(a=>a).length;
+  const okCount = () => st.answers.filter(a=>a&&a.ok).length;
+  const noCount = () => st.answers.filter(a=>a&&!a.ok).length;
+
+  function show(name){
+    for(const k in screens) screens[k].classList.toggle('on', k===name);
+    st.phase = name; save();
+  }
+
+  /* ---------- intro ---------- */
+  function renderIntro(){
+    const done = answeredCount();
+    const box = $('#introBtns'); box.innerHTML='';
+    if(done>0 && done<N){
+      add(box,'Resume ▸ Q'+(qIdx()+1),'btn solid big',()=>{ show('quiz'); renderQ(); });
+      add(box,'Start over','btn big',()=>{ st=fresh(); save(); show('quiz'); renderQ(); });
+    } else if(done===N){
+      add(box,'See results ▸','btn solid big',()=>{ show('res'); renderRes(); });
+      add(box,'Restart','btn big',()=>{ st=fresh(); save(); show('quiz'); renderQ(); });
+    } else {
+      add(box,'Start the quiz ▸','btn solid big',()=>{ show('quiz'); renderQ(); });
+    }
+    show('intro');
+  }
+  function add(p,label,cls,fn){ const b=document.createElement('button');
+    b.className=cls; b.textContent=label; b.addEventListener('click',fn); p.appendChild(b); return b; }
+
+  /* ---------- quiz ---------- */
+  function renderQ(){
+    const i = qIdx(), Q = QUIZ[i], a = st.answers[i];
+    $('#ghost').textContent = String(i+1).padStart(2,'0');
+    $('#qsec').textContent = Q.sec;
+    $('#qnum').textContent = String(st.pos+1).padStart(2,'0');
+    $('#qtot').textContent = st.seq.length;
+    $('#qix').textContent = 'Q'+(i+1)+'.';
+    $('#qstem').textContent = Q.q;
+    $('#sOk').textContent = okCount();
+    $('#sNo').textContent = noCount();
+    $('#qmode').textContent = st.mode==='retry' ? '↻ RETRY' : '';
+    const wrap = $('#choices'); wrap.innerHTML='';
+    wrap.className = 'choices' + (a?' done':'');
+    ['A','B','C','D'].forEach(L=>{
+      const o=document.createElement('button'); o.className='opt'; o.dataset.l=L;
+      o.innerHTML = '<span class="L">'+L+'</span><span class="x">'+esc(Q[L])+'</span><span class="v"></span>';
+      if(a){
+        o.classList.add('locked');
+        if(L===Q.correct){ o.classList.add('correct'); o.querySelector('.v').textContent='✓ CORRECT'; }
+        else if(L===a.pick){ o.classList.add('wrong'); o.querySelector('.v').textContent='✗ YOUR PICK'; }
+        else o.classList.add('dim');
+      } else {
+        o.addEventListener('click',()=>pick(L));
+      }
+      wrap.appendChild(o);
+    });
+    const why=$('#why');
+    if(a){ $('#whyText').textContent = Q.correct+' — '+Q.why; why.classList.add('show'); }
+    else { why.classList.remove('show'); $('#whyText').textContent=''; }
+    $('#bPrev').disabled = st.pos===0;
+    const last = st.pos===st.seq.length-1;
+    $('#bNext').style.display = last?'none':'';
+    $('#bEnd').style.display  = last?'':'none';
+    bar();
+    ticker();
+    show('quiz');
+  }
+  function maxLen(Q){ return Math.max(Q.A.length,Q.B.length,Q.C.length,Q.D.length); }
+  function esc(s){ return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+  function pick(L){
+    const i=qIdx(), Q=QUIZ[i];
+    if(st.answers[i]) return;
+    st.answers[i] = { pick:L, ok:L===Q.correct };
+    save(); renderQ();
+  }
+
+  function next(){
+    if(st.pos < st.seq.length-1){ st.pos++; save(); renderQ(); }
+    else { show('res'); renderRes(); }
+  }
+  function prev(){ if(st.pos>0){ st.pos--; save(); renderQ(); } }
+
+  /* ---------- results ---------- */
+  function renderRes(){
+    const ok=okCount(), pct=Math.round(ok/N*100);
+    $('#rPct').textContent=pct+'%';
+    $('#rRaw').textContent=ok+' / '+N;
+    $('#rGrade').textContent =
+      pct>=90?'LLM Whisperer 🧠': pct>=75?'Solid Footing': pct>=50?'Getting There':
+      pct>=30?'Keep Studying':'Back to the Lecture';
+    // section stats
+    const S={}; QUIZ.forEach((Q,idx)=>{ const a=st.answers[idx];
+      (S[Q.sec]=S[Q.sec]||{t:0,c:0}); S[Q.sec].t++; if(a&&a.ok)S[Q.sec].c++; });
+    const sb=$('#secbars'); sb.innerHTML='';
+    Object.entries(S).forEach(([sec,v])=>{
+      const p=Math.round(v.c/v.t*100);
+      const d=document.createElement('div'); d.className='s';
+      d.innerHTML='<span>'+sec+'</span><span class="t"><i style="width:'+p+'%"></i></span><span class="v">'+v.c+'/'+v.t+'</span>';
+      sb.appendChild(d);
+    });
+    // missed (wrong + skipped)
+    const missed = QUIZ.map((Q,idx)=>idx).filter(idx=>{ const a=st.answers[idx]; return !a||!a.ok; });
+    const mw=$('#missWrap');
+    if(missed.length){
+      mw.style.display='';
+      $('#missHead').textContent='Review — '+missed.length+' to nail';
+      const ml=$('#missList'); ml.innerHTML='';
+      missed.forEach(idx=>{ const b=document.createElement('button');
+        b.innerHTML='<span class="n">Q'+(idx+1)+'</span><span>'+esc(QUIZ[idx].q)+'</span>';
+        b.addEventListener('click',()=>{ st.seq=[...Array(N).keys()]; st.pos=idx; st.mode='all';
+          save(); show('quiz'); renderQ(); });
+        ml.appendChild(b); });
+    } else mw.style.display='none';
+    // buttons
+    const rb=$('#resBtns'); rb.innerHTML='';
+    if(missed.length){
+      add(rb,'↻ Retry incorrect ('+missed.length+')','btn solid big',()=>{
+        missed.forEach(idx=>st.answers[idx]=null);
+        st.seq=missed; st.pos=0; st.mode='retry'; save(); show('quiz'); renderQ();
+      });
+    }
+    add(rb,'Review all','btn big',()=>{ st.seq=[...Array(N).keys()]; st.pos=0; st.mode='all';
+      save(); show('quiz'); renderQ(); });
+    add(rb,'Reset','btn big',()=>{ if(confirm('Wipe all progress?')){ st=fresh(); save(); renderIntro(); } });
+    bar(); ticker(); show('res');
+  }
+
+  /* ---------- chrome ---------- */
+  function bar(){ const done=st.phase==='res'?N:(qIdx());
+    $('#bar').style.width = (st.phase==='res'?100:((qIdx()) / N*100)) + '%'; }
+  function ticker(){
+    const ok=okCount(), n=answeredCount(), pct=n?Math.round(ok/n*100):0;
+    const bits=['Deep Dive into LLMs','100-question quiz','Score '+ok+'/'+N,
+      'Accuracy '+pct+'%','Active recall beats re-reading','Answer → learn the why'];
+    $('#run').innerHTML = [...bits,...bits].map(b=>'<span>'+b+'</span>').join('');
+  }
+
+  /* ---------- input ---------- */
+  addEventListener('keydown', e=>{
+    const k=e.key.toLowerCase();
+    if(st.phase==='intro'){ if(['enter',' ','arrowright'].includes(k)){ e.preventDefault();
+      $('#introBtns').firstChild?.click(); } return; }
+    if(st.phase==='res'){ if(k==='r') $('#resBtns').firstChild?.click(); return; }
+    // quiz
+    if(['a','b','c','d'].includes(k)){ e.preventDefault(); pick(k.toUpperCase()); }
+    else if(['1','2','3','4'].includes(k)){ e.preventDefault(); pick('ABCD'[+k-1]); }
+    else if(k==='arrowright'||k===' '||k==='enter'){ e.preventDefault(); next(); }
+    else if(k==='arrowleft'){ e.preventDefault(); prev(); }
+    else if(k==='f'){ document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen(); }
+    else if(k==='home'){ st.pos=0; save(); renderQ(); }
+    else if(k==='end'){ next(); }
+  });
+  $('#bPrev').addEventListener('click',prev);
+  $('#bNext').addEventListener('click',next);
+  $('#bEnd').addEventListener('click',()=>{ show('res'); renderRes(); });
+
+  // swipe
+  let x0=null;
+  addEventListener('touchstart',e=>x0=e.touches[0].clientX,{passive:true});
+  addEventListener('touchend',e=>{ if(x0===null||st.phase!=='quiz')return;
+    const dx=e.changedTouches[0].clientX-x0;
+    if(Math.abs(dx)>50)(dx<0?next:prev)(); x0=null; },{passive:true});
+
+  // deep link #q42 -> jump to that question (review)
+  function fromHash(){ const m=/^#q(\d+)$/.exec(location.hash);
+    if(m){ const n=+m[1]; if(n>=1&&n<=N){ st.seq=[...Array(N).keys()]; st.pos=n-1; st.mode='all';
+      save(); show('quiz'); renderQ(); return true; } } return false; }
+  addEventListener('hashchange',fromHash);
+
+  // boot
+  if(!fromHash()){
+    if(st.phase==='quiz') renderQ();
+    else if(st.phase==='res') renderRes();
+    else renderIntro();
+  }
+  ticker();
+</script>
+</body>
+</html>
